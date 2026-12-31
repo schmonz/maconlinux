@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Check a complete Linux .config for 32-bit Book3S KVM."""
+import sys
+from pathlib import Path
+
+lines = set(Path(sys.argv[1]).read_text().splitlines())
+errors = []
+for key in ('PPC_BOOK3S_32', 'VIRTUALIZATION', 'KVM', 'KVM_BOOK3S_32'):
+    values = ('y', 'm') if key == 'KVM_BOOK3S_32' else ('y',)
+    if not any(f'CONFIG_{key}={value}' in lines for value in values):
+        errors.append(f"require CONFIG_{key}={' or '.join(values)}")
+for key in ('SMP', 'PTE_64BIT', 'CONTEXT_TRACKING_USER'):
+    if any(f'CONFIG_{key}={value}' in lines for value in ('y', 'm')):
+        errors.append(f'disable CONFIG_{key}')
+if errors:
+    sys.exit('\n'.join(errors))
+print('Book3S-32 KVM configured. Verify /dev/kvm with probe.')

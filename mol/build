@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Build from a pristine r171 export. Only stage the KVM/X11 runtime."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess as sp
+import tempfile
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def check(config, log):
+    settings = config.read_text().splitlines()
+    if 'CONFIG_KVM=y' not in settings or 'CONFIG_MOL=y' in settings:
+        return False
+    evidence = log.read_text()
+    if ('liballmol.a(kvm.o)' in evidence
+            and re.search(r'^ +0x[0-9a-f]+ +kvm_init$', evidence, re.M)
+            and re.search(r'^OUTPUT\(\S*/mol elf32-powerpc\)$', evidence, re.M)):
+        return True
+    for line in evidence.splitlines():
+        if ' -o ' not in line or 'kvm.o' not in line:
+            continue
+        args = shlex.split(line)
+        if ('-c' not in args and Path(args[args.index('-o') + 1]).name == 'mol'
+                and any(Path(a).parts[-4:] == ('src', 'cpu', 'kvm', 'kvm.o') for a in args)):
+            return True
+    return False
+
+
+def build(state, forge_config):
+    if os.geteuid() == 0:
+        raise SystemExit('Build as an ordinary user')
+    stage = state / 'stage'
+    if stage.exists():
+        raise SystemExit('Move the old stage aside before rebuilding')
+    work = Path(tempfile.mkdtemp(prefix='build-', dir=state))
+    print('Build directory:', work, flush=True)
+    src = shutil.copytree(REPO, work / 'src', symlinks=True,
+                          ignore=shutil.ignore_patterns('.git', 'obj-*', '__pycache__'))
+    os.chdir(src)
+    defaults = Path('config/defconfig-ppc')
+    defaults.write_text('CONFIG_KVM=y\nCONFIG_X11=y\nCONFIG_ALSA=y\n' + ''.join(
+        f'# CONFIG_{key} is not set\n' for key in
+        'MOL OLDWORLD SHEEP TUN FBDEV VNC SDL_SOUND OSS USBDEV XDGA'.split()))
+    os.environ['CFLAGS'] = '-O2 -std=gnu11 -fcommon -fno-strict-aliasing'
+    sp.run(['./autogen.sh'], check=True)
+    make = ['make', '-j1', 'BUILD_MODS=n', 'datadir=.', 'etcdir=config',
+            'libdir=lib', 'vardir=var']
+    obj = Path('obj-ppc')
+    os.environ['ARCH'] = 'ppc'
+    if forge_config:
+        # Reuse only target configure results. Kconfig and asfilter run on
+        # the build machine, while src/ uses the PPC toolchain on PATH.
+        cfg = obj / 'config'
+        cfg.mkdir(parents=True)
+        for name in ('Makefile.defs', 'config.h', 'unconfig'):
+            shutil.copyfile(forge_config / name, cfg / name)
+        (obj / 'stree').symlink_to('..')
+        host = dict(os.environ, PATH='/usr/bin:/bin')
+        sp.run([*make, '-C', 'config/kconfig', 'LEXLIB=', 'defconfig'],
+               env=host, check=True)
+        make.extend(['-o', 'obj-ppc/config/molstamp'])
+    else:
+        sp.run([*make, 'defconfig'], check=True, stdin=sp.DEVNULL)
+    for target in ('local-includes', 'master-includes'):
+        sp.run([*make, target], check=True, stdin=sp.DEVNULL)
+    (obj / 'lib/bin').mkdir(parents=True, exist_ok=True)
+    (obj / 'build/scripts').mkdir(parents=True, exist_ok=True)
+    sp.run(['/usr/bin/cc', 'scripts/asfilter.c', '-o', obj / 'build/scripts/asfilter'],
+           env=dict(os.environ, PATH='/usr/bin:/bin'), check=True)
+    sp.run([*make, '-C', 'src', 'all'], check=True)
+    binary = obj / 'build/src/mol'
+    # r171 flattens libkvm.a into liballmol.a. Verify the defining object
+    # and the symbol in the final executable before recording the link.
+    member = obj / 'build/src/cpu/kvm/kvm.o'
+    for path in (member, binary):
+        symbols = sp.check_output(['nm', path], text=True)
+        if not re.search(r' T kvm_init$', symbols, re.M):
+            raise SystemExit(f'No KVM backend in {path}')
+    if 'libX11' not in sp.check_output(['readelf', '-d', binary], text=True):
+        raise SystemExit('X11 missing')
+    if 'libasound' not in sp.check_output(['readelf', '-d', binary], text=True):
+        raise SystemExit('ALSA missing')
+    log = Path('src/mol.map')
+    if not check(Path('.config-ppc'), log):
+        raise SystemExit('KVM configuration mismatch')
+    out = shutil.copytree('mollib', work / 'runtime', ignore=shutil.ignore_patterns('config', 'moldiskX.dmg'))
+    (out / 'config').mkdir()
+    for name in ('mol', 'molrcget'):
+        (out / 'lib/bin').mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(obj / 'lib/bin' / name, out / 'lib/bin' / name)
+        (out / 'lib/bin' / name).chmod(0o700)
+    shutil.copyfile(obj / 'lib/mol.symbols', out / 'lib/mol.symbols')
+    if any(p.is_symlink() or p.stat().st_mode & 0o6000 or p.suffix == '.ko'
+           for p in out.rglob('*')):
+        raise SystemExit('Unexpected staged file')
+    out.rename(stage)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--check', nargs=2, type=Path)
+    parser.add_argument('--forge-config', type=Path)
+    args = parser.parse_args()
+    if args.check:
+        raise SystemExit(0 if check(*args.check) else 1)
+    build(Path(os.environ.get('STATE', '~/.local/share/pbg4-mol')).expanduser().resolve(),
+          args.forge_config.resolve() if args.forge_config else None)

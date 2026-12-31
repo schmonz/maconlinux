@@ -1,0 +1,13 @@
+--- a/arch/powerpc/kvm/book3s_emulate.c
++++ b/arch/powerpc/kvm/book3s_emulate.c
+@@ -1050,4 +1050,10 @@
+
+ 	switch (get_op(inst)) {
++	case OP_LMW:
++	case OP_STMW:
++	case OP_LFSU:
++	case OP_LFDU:
++	case OP_STFSU:
++	case OP_STFDU:
+ 	case OP_LFS:
+ 	case OP_LFD:

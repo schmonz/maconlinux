@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Run one foreground NewWorld guest from a private, closed configuration."""
+import argparse
+from contextlib import contextmanager
+import select
+import socket
+import fcntl
+import os
+from pathlib import Path
+import stat
+import subprocess as sp
+
+HD = '../MacHD.img -rw -force -whole'
+CD = '../Install.iso -ro -cd -cdboot'
+SHARED = '../Shared.img -rw -force -whole'
+
+
+def regular(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o6000:
+        raise SystemExit(f'Expected an ordinary private file: {path}')
+    return info
+
+
+def folder(path):
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise SystemExit(f'Invalid directory: {path}')
+
+
+NET = 'user -slirp nodhcp'
+
+
+@contextmanager
+def ethernet(helper):
+    """Connect MOL directly to user-mode NAT over an inherited datagram pair."""
+    regular(helper)
+    local, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    with local, peer:
+        ready, notify = os.pipe()
+        with os.fdopen(ready, 'rb') as ack, os.fdopen(notify, 'wb') as writer:
+            cmd = [helper, '--netns-type=tapfd', '--disable-host-loopback',
+                   '--mtu=1500', f'--ready-fd={notify}', str(peer.fileno())]
+            env = dict(os.environ)
+            if (helper.parent/'libslirp.so.0').exists():
+                regular(helper.parent/'libslirp.so.0')
+                env['LD_LIBRARY_PATH'] = str(helper.parent)
+            proc = sp.Popen(cmd, pass_fds=(peer.fileno(), notify), env=env)
+            try:
+                writer.close()
+                peer.close()
+                if not select.select([ack], [], [], 8)[0] or ack.read(1) != b'1':
+                    raise SystemExit('User networking failed to start')
+                local.setblocking(False)
+                yield local
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except sp.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+def prepare(stage, install, online=False, shared=False):
+    if install and online:
+        raise SystemExit('Installation requires offline mode')
+    cfg = stage/'config'
+    folder(cfg)
+    base = Path(__file__).with_name('newworld.conf').read_bytes()
+    sh = f'blkdev: {SHARED}\n' if shared else ''
+    maps = []
+    for extra in ('', f'blkdev: {CD}\n', f'netdev: {NET}\nosi_enet_driver: drivers/enet.nw\n'):
+        for s in ('', f'blkdev: {SHARED}\n'):
+            maps.append((f'blkdev: {HD}\n' + s + extra).encode())
+    web = base.replace(b'ram_size: 128\n', b'ram_size: 160\n')
+    allowed = {'molrc.sys': [base, web], 'molrc.post': [b'# end\n'], 'session.map': maps}
+    for file in cfg.iterdir():
+        regular(file)
+        if file.name not in allowed or file.read_bytes() not in allowed[file.name]:
+            raise SystemExit(f'Unexpected configuration: {file}')
+    for name, choices in allowed.items():
+        file = cfg/name
+        with file.open('wb') as stream:
+            mode_idx = 2 if online else int(install)
+            selection = {'session.map': mode_idx * 2 + int(shared), 'molrc.sys': int(online)}
+            stream.write(choices[selection.get(name, 0)])
+    for name in ['var', 'var/lock', 'var/log']:
+        directory = stage/name
+        directory.mkdir(exist_ok=True)
+        folder(directory)
+
+
+def run(state, install, online=False):
+    stage = state/'stage'
+    for path in (stage, stage/'lib', stage/'lib/bin'):
+        folder(path)
+    mol = stage/'lib/bin/mol'
+    reader = stage/'lib/bin/molrcget'
+    for file in (mol, reader, state/'probe'):
+        regular(file)
+    if regular(state/'MacHD.img').st_size != 2**31:
+        raise SystemExit('Wrong disk image size')
+    with (state/'MacHD.img').open('rb') as disk:
+        if disk.read(4) == bytes.fromhex('514649fb'):
+            raise SystemExit('Expected a raw disk image, found QCOW')
+    if install and not regular(state/'Install.iso').st_size:
+        raise SystemExit('Empty install image')
+    shared = (state/'Shared.img').exists() or (state/'Shared.img').is_symlink()
+    if shared:
+        if not regular(state/'Shared.img').st_size:
+            raise SystemExit('Empty shared image')
+    prepare(stage, install, online, shared=shared)
+    flags = ['--newworld'] + (['--cdboot'] if install else [])
+    blkdevs = [HD] + ([SHARED] if shared else []) + ([CD] if install else [])
+    expected = {'blkdev': blkdevs, 'blkdev_mol': [],
+                'scsi_dev': [], 'netdev': [NET] if online else [], 'boot_method': ['newworld'],
+                'ram_size': ['160' if online else '128']}
+    for key, wanted in expected.items():
+        output = sp.check_output([reader, '-A', key, '--', *flags], cwd=stage, text=True)
+        if [row.strip() for row in output.splitlines() if row.strip()] != wanted:
+            raise SystemExit(f'Unexpected MOL resource: {key}')
+    sp.run([state/'probe'], check=True)
+    if online:
+        with ethernet(state/'slirp4netns') as sock:
+            return sp.call([mol, *flags], cwd=stage, pass_fds=(sock.fileno(),),
+                           env=dict(os.environ, MOL_PACKET_FD=str(sock.fileno())))
+    return sp.call([mol, *flags], cwd=stage)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('mode', choices=['create', 'install', 'boot', 'online'])
+    mode = parser.parse_args().mode
+    os.umask(0o077)
+    state = Path(os.environ.get('STATE', '~/.local/share/pbg4-mol')).expanduser().absolute()
+    state.mkdir(parents=True, exist_ok=True)
+    folder(state)
+    if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077 or os.geteuid() == 0:
+        raise SystemExit('Use a private mode 0700 state directory as an ordinary user')
+    with os.fdopen(os.open(state/'.session', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if mode == 'create':
+            with (state/'MacHD.img').open('xb') as image:
+                image.truncate(2**31)
+            return 0
+        return run(state, mode == 'install', mode == 'online')
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (OSError, sp.CalledProcessError) as exc:
+        raise SystemExit(str(exc))

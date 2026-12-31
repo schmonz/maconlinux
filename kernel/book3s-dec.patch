@@ -1,0 +1,24 @@
+--- a/arch/powerpc/kvm/emulate.c
++++ b/arch/powerpc/kvm/emulate.c
+@@ -91,6 +91,21 @@
+ 	case SPRN_TBWU: break;
+ 
+ 	case SPRN_DEC:
++#ifdef CONFIG_KVM_BOOK3S_32
++		/* A nonnegative-to-negative write raises DEC immediately.
++		 * The unsigned hrtimer delay alone would wait for wrap. */
++		if ((s32)spr_val < 0) {
++			u64 now = get_tb();
++			bool edge = (s32)kvmppc_get_dec(vcpu, now) >= 0;
++
++			hrtimer_cancel(&vcpu->arch.dec_timer);
++			vcpu->arch.dec = (u32)spr_val;
++			vcpu->arch.dec_jiffies = now;
++			if (edge)
++				kvmppc_core_queue_dec(vcpu);
++			break;
++		}
++#endif
+ 		vcpu->arch.dec = (u32) spr_val;
+ 		kvmppc_emulate_dec(vcpu);
+ 		break;

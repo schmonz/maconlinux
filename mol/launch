@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Launch an installed guest from Minerale, keeping diagnostics private."""
+from pathlib import Path
+import os
+import stat
+
+os.umask(0o077)
+state = Path(os.environ.get('STATE', '~/.local/share/pbg4-mol')).expanduser().absolute()
+info = state.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    raise SystemExit('Set up a private MOL state directory before launching')
+fd = os.open(state/'launch.log', os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND | os.O_WRONLY |
+             os.O_NONBLOCK, 0o600)
+info = os.fstat(fd)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+    raise SystemExit('Invalid log file')
+os.fchmod(fd, 0o600)
+os.dup2(fd, 1)
+os.dup2(fd, 2)
+session = Path(__file__).resolve().with_name('session')
+os.execl(session, str(session), 'boot')

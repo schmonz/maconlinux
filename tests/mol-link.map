@@ -1,0 +1,3 @@
+../obj-ppc/build/src/liballmol.a(kvm.o)
+                0x1002ad48                kvm_init
+OUTPUT(../obj-ppc/build/src/mol elf32-powerpc)

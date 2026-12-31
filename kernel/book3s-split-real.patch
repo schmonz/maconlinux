@@ -1,0 +1,83 @@
+--- a/arch/powerpc/kvm/book3s_pr.c
++++ b/arch/powerpc/kvm/book3s_pr.c
+@@ -70,25 +70,22 @@ static bool kvmppc_is_split_real(struct kvm_vcpu *vcpu)
+ 	return (msr & (MSR_IR|MSR_DR)) == MSR_DR;
+ }
+ 
+-static void kvmppc_fixup_split_real(struct kvm_vcpu *vcpu)
++static bool kvmppc_fixup_split_real(struct kvm_vcpu *vcpu)
+ {
+ 	ulong msr = kvmppc_get_msr(vcpu);
+ 	ulong pc = kvmppc_get_pc(vcpu);
+ 
+ 	/* We are in DR only split real mode */
+ 	if ((msr & (MSR_IR|MSR_DR)) != MSR_DR)
+-		return;
+-
+-	/* We have not fixed up the guest already */
+-	if (vcpu->arch.hflags & BOOK3S_HFLAG_SPLIT_HACK)
+-		return;
++		return false;
+ 
+ 	/* The code is in fixupable address space */
+ 	if (pc & SPLIT_HACK_MASK)
+-		return;
++		return false;
+ 
+ 	vcpu->arch.hflags |= BOOK3S_HFLAG_SPLIT_HACK;
+ 	kvmppc_set_pc(vcpu, pc | SPLIT_HACK_OFFS);
++	return true;
+ }
+ 
+ static void kvmppc_unfixup_split_real(struct kvm_vcpu *vcpu)
+@@ -697,7 +694,7 @@ int kvmppc_handle_pagefault(struct kvm_vcpu *vcpu,
+ 	} else {
+ 		pte.may_execute = true;
+ 		pte.may_read = true;
+-		pte.may_write = true;
++		pte.may_write = data || !dr;
+ 		pte.raddr = eaddr & KVM_PAM;
+ 		pte.eaddr = eaddr;
+ 		pte.vpage = eaddr >> 12;
+@@ -1151,8 +1148,11 @@ int kvmppc_handle_exit_pr(struct kvm_vcpu *vcpu, unsigned int exit_nr)
+ 		ulong shadow_srr1 = vcpu->arch.shadow_srr1;
+ 		vcpu->stat.pf_instruc++;
+ 
+-		if (kvmppc_is_split_real(vcpu))
+-			kvmppc_fixup_split_real(vcpu);
++		if (kvmppc_is_split_real(vcpu) && kvmppc_fixup_split_real(vcpu)) {
++			kvmppc_mmu_map_segment(vcpu, kvmppc_get_pc(vcpu));
++			r = RESUME_GUEST;
++			break;
++		}
+ 
+ #ifdef CONFIG_PPC_BOOK3S_32
+ 		/* We set segments as unused segments when invalidating them. So
+@@ -1165,6 +1165,16 @@ int kvmppc_handle_exit_pr(struct kvm_vcpu *vcpu, unsigned int exit_nr)
+ 			svcpu = svcpu_get(vcpu);
+ 			sr = svcpu->sr[kvmppc_get_pc(vcpu) >> SID_SHIFT];
+ 			svcpu_put(svcpu);
++			if ((shadow_srr1 & 0x10000000) && kvmppc_is_split_real(vcpu) &&
++			    !(kvmppc_get_pc(vcpu) >> SID_SHIFT) &&
++			    (kvmppc_get_pc(vcpu) & SPLIT_HACK_MASK) &&
++			    (sr & 0x10000000)) {
++				svcpu = svcpu_get(vcpu);
++				svcpu->sr[0] &= ~0x10000000;
++				svcpu_put(svcpu);
++				r = RESUME_GUEST;
++				break;
++			}
+ 			if (sr == SR_INVALID) {
+ 				kvmppc_mmu_map_segment(vcpu, kvmppc_get_pc(vcpu));
+ 				r = RESUME_GUEST;
+--- a/arch/powerpc/kvm/book3s_32_mmu_host.c
++++ b/arch/powerpc/kvm/book3s_32_mmu_host.c
+@@ -320,6 +320,8 @@ int kvmppc_mmu_map_segment(struct kvm_vcpu *vcpu, ulong eaddr)
+ 
+ 	map->guest_esid = esid;
+ 	sr = map->host_vsid | SR_KP;
++	if ((kvmppc_get_msr(vcpu) & (MSR_IR|MSR_DR)) == MSR_DR && esid == 0)
++		sr |= 0x10000000; /* SR_N: trap low split-real fetches for fixup */
+ 	svcpu->sr[esid] = sr;
+ 
+ 	dprintk_sr("MMU: mtsr %d, 0x%x\n", esid, sr);

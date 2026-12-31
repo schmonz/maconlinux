@@ -1,0 +1,11 @@
+#!/bin/sh
+# Check the serial log from the Forge mac99 smoke test.
+set -eu
+if grep -aEm1 'emulation at .* failed|Kernel panic|Oops:|BUG:|WARNING:' "$1"; then
+    exit 1
+fi
+for milestone in 'PPC OSI OK' '[xvideo]' 'Mac-on-Linux OpenFirmware' \
+                 'No bootable disk was found!' 'MOL TEST lib/bin/mol WAIT STATUS 0' \
+                 'reboot: Power down'; do
+    grep -aFm1 "$milestone" "$1" || { echo "Missing $milestone" >&2; exit 1; }
+done
