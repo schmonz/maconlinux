@@ -503,6 +503,19 @@ static int kvm_available(void)
 	return 1;
 }
 
+static void patch_bcopy_physvir(void)
+{
+	u32 *p;
+	ulong limit = AllocateKernelMemory(0);
+	for (p = NULL; (ulong)p < limit; p++) {
+		if ((*p == 0x40820098) && (p[1] == 0x512b03fe)) {
+			printm("KVM patched: _bcopy_physvir_32\n");
+			*p = 0x48000098;
+			flush_inst((ulong)p);
+		}
+	}
+}
+
 int setup_kvm_acceleration(void)
 {
 	if (!kvm_available())
@@ -512,6 +525,7 @@ int setup_kvm_acceleration(void)
 
 	if( BootHResPresent("no_inst_replacements") ) {
 		printm("Warning instruction replacement DISABLED!\n");
+		patch_bcopy_physvir();
 	} else {
 		inst_replacements();
 	}

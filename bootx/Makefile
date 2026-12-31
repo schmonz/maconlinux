@@ -7,7 +7,8 @@ XTARGETS		= bootx
 
 bootx-OBJS		= fs/libfs.a libc/liblibc.a main/libmain.a \
 			  accel/libaccel.a
-CFLAGS			+= -fno-builtin -msoft-float -static $(NOSTACKPROTECT)
+CFLAGS			+= -fno-builtin -fno-delete-null-pointer-checks \
+			   -fno-isolate-erroneous-paths-dereference -msoft-float -static $(NOSTACKPROTECT)
 
 # Linux and OSX link a little differently
 LINKCMD-$(LINUX)	= $(LD) -Ttext=0x1c01000 -Bstatic 

@@ -9,7 +9,7 @@ import shutil
 import subprocess as sp
 import tempfile
 
-REPO = Path(__file__).resolve().parent.parent
+PATCHES = Path(__file__).resolve().parent / 'patches'
 
 
 def check(config, log):
@@ -39,9 +39,11 @@ def build(state, forge_config):
         raise SystemExit('Move the old stage aside before rebuilding')
     work = Path(tempfile.mkdtemp(prefix='build-', dir=state))
     print('Build directory:', work, flush=True)
-    src = shutil.copytree(REPO, work / 'src', symlinks=True,
-                          ignore=shutil.ignore_patterns('.git', 'obj-*', '__pycache__'))
+    src = shutil.copytree(state / 'src', work / 'src', symlinks=True)
     os.chdir(src)
+    for name in (PATCHES / 'series').read_text().splitlines():
+        for flags in (['--dry-run'], []):
+            sp.run(['patch', '--batch', '--fuzz=0', '-p1', *flags, '-i', PATCHES / name], check=True)
     defaults = Path('config/defconfig-ppc')
     defaults.write_text('CONFIG_KVM=y\nCONFIG_X11=y\nCONFIG_ALSA=y\n' + ''.join(
         f'# CONFIG_{key} is not set\n' for key in
@@ -73,6 +75,7 @@ def build(state, forge_config):
     sp.run(['/usr/bin/cc', 'scripts/asfilter.c', '-o', obj / 'build/scripts/asfilter'],
            env=dict(os.environ, PATH='/usr/bin:/bin'), check=True)
     sp.run([*make, '-C', 'src', 'all'], check=True)
+    sp.run([*make, '-C', 'bootx', 'all'], check=True)
     binary = obj / 'build/src/mol'
     # r171 flattens libkvm.a into liballmol.a. Verify the defining object
     # and the symbol in the final executable before recording the link.
@@ -88,7 +91,7 @@ def build(state, forge_config):
     log = Path('src/mol.map')
     if not check(Path('.config-ppc'), log):
         raise SystemExit('KVM configuration mismatch')
-    out = shutil.copytree('mollib', work / 'runtime', ignore=shutil.ignore_patterns('config', 'moldiskX.dmg'))
+    out = shutil.copytree('mollib', work / 'runtime', ignore=shutil.ignore_patterns('config'))
     (out / 'config').mkdir()
     for name in ('mol', 'molrcget'):
         (out / 'lib/bin').mkdir(parents=True, exist_ok=True)

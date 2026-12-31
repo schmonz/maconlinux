@@ -32,6 +32,7 @@
 #include <pthread.h>
 
 #include "kvm.h"
+#include "booter.h"
 #include "mol_lock.h"
 
 static int pv_mapped;
@@ -267,7 +268,7 @@ void molcpu_mainloop( void )
         inited = 1;
         kvm_regs_mol2kvm();
         start_alarm();
-        pv_mapped = map_pv_page();
+        pv_mapped = is_osx_boot() ? 0 : map_pv_page();
         fprintf(stderr, "KVM: shared register page %s\n", pv_mapped ? "mapped" : "unavailable");
     }
 
