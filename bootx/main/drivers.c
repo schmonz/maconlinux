@@ -276,6 +276,21 @@ static long LoadDriverMKext(char *fileSpec)
   // Load the MKext.
   if (LoadFile(fileSpec) == -1) return -1;
 
+  // Unwrap Universal/Fat MKext (Leopard 10.5+) to find the PowerPC slice.
+  {
+    unsigned long *hdr = (unsigned long *)kLoadAddr;
+    if (hdr[0] == 0xcafebabeUL) {
+      unsigned long i, nfat = hdr[1];
+      for (i = 0; i < nfat; i++) {
+        unsigned long *arch = hdr + 2 + i * 5;
+        if (arch[0] == 18 /* CPU_TYPE_POWERPC */) {
+          package = (DriversPackage *)(kLoadAddr + arch[2]);
+          break;
+        }
+      }
+    }
+  }
+
   // Verify the MKext.
   if ((package->signature1 != kDriverPackageSignature1) ||
       (package->signature2 != kDriverPackageSignature2)) return -1;
@@ -290,7 +305,7 @@ static long LoadDriverMKext(char *fileSpec)
   driversAddr = AllocateKernelMemory(driversLength);
   
   // Copy the MKext.
-  memcpy((void *)driversAddr, (void *)kLoadAddr, driversLength);
+  memcpy((void *)driversAddr, (void *)package, driversLength);
   
   // Add the MKext to the memory map.
   sprintf(segName, "DriversPackage-%lx", driversAddr);
