@@ -1,0 +1,8 @@
+obj-*/
+.config-*
+*.o
+*.a
+*.so
+*.pyc
+__pycache__/
+src/mol.map
