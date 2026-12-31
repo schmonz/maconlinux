@@ -112,7 +112,7 @@ common_signal_handler( int sig_num )
 	
 	if( sig_num != SIGINT && sig_num != SIGTRAP ) {
 		aprint("***** SIGNAL %d [%s] in thread %s *****\n", 
-		       sig_num, (sig_num < NSIG)? sys_siglist[sig_num]:"?",
+		       sig_num, (sig_num < NSIG)? strsignal(sig_num):"?",
 		       get_thread_name() );
 	}
 
@@ -260,7 +260,7 @@ do_clearenv( void )
 {
 #ifdef __linux__
 	/* both DISPLAY and HOME are needed in order to get X11 working over ssh */
-	const char *preserve[] = { "DISPLAY", "HOME" };
+	const char *preserve[] = { "DISPLAY", "HOME", "XAUTHORITY", "MOL_PACKET_FD" };
 	char *s, *saved[ sizeof(preserve)/sizeof(preserve[0]) ];
 	int i;
 
@@ -302,16 +302,23 @@ main( int argc, char **argv )
 	printm("Starting MOL session %d\n", g_session_id );
 	authenticate();
 
+#ifndef CONFIG_KVM
 	if( seteuid(0) ) {
 		fprintf( stderr,"Mac-on-Linux must be setuid root!\n");
 		exit(1);
 	}
 	load_mods();
+#else
+	/* Keep the VM in the foreground and retain the session lock. */
+	if (geteuid() == 0 || geteuid() != getuid())
+		exit(1);
+#endif
 
 	/* 
 	 * It is necessary to run in a new session (for the console/FB stuff).
 	 * The fork is necessary since setsid() usually fails otherwise.
 	 */
+#ifndef CONFIG_KVM
 	if( fork() ) {
 		if( get_bool_res("detach_tty") != 1 && (isatty(0) || isatty(1) || isatty(2)) )
 			tty_loop();
@@ -326,6 +333,7 @@ main( int argc, char **argv )
 	if( setsid() < 0 )
 		perrorm("setsid failed!\n");
 
+#endif
 	wrapper_init();
 
 	/* initialize session */

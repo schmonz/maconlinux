@@ -15,6 +15,7 @@
  */
 
 #include "mol_config.h"
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/ioctl.h>
 #include <linux/cdrom.h>
@@ -95,6 +96,17 @@ ablk_cd_request( ablk_device_t *d, int cmd, int param )
 {
 	bdev_desc_t *bdev = d->bdev;
 
+	struct stat st;
+	if (fstat(d->ioctl_fd, &st) == 0 && S_ISREG(st.st_mode)) {
+		if (cmd == ABLK_EJECT_REQ && bdev->fd >= 0) {
+			close(bdev->fd);
+			bdev->fd = -1;
+			bdev->size = 0;
+			d->ablk_flags &= ~ABLK_INFO_MEDIA_PRESENT;
+		}
+		return NULL;
+	}
+
 	switch( cmd ) {
 	case ABLK_EJECT_REQ: 		
 		printm("--- CD Eject ---\n");
@@ -121,7 +133,22 @@ ablk_cd_registered( ablk_device_t *d )
 {
 	bdev_desc_t *bdev = d->bdev;
 
+	struct stat st;
+
 	d->ioctl_fd = bdev->fd;
+	/* A regular image has no CD drive ioctls. Keep the original
+	 * descriptor for cleanup and expose a read-only media descriptor. */
+	if (fstat(d->ioctl_fd, &st) == 0 && S_ISREG(st.st_mode)) {
+		bdev->fd = dup(d->ioctl_fd);
+		if (bdev->fd < 0) {
+			d->ablk_flags &= ~ABLK_INFO_MEDIA_PRESENT;
+			perrorm("CD image dup");
+			return;
+		}
+		bdev->size = 512ULL * get_file_size_in_blks(bdev->fd);
+		d->ablk_flags |= ABLK_INFO_MEDIA_PRESENT;
+		return;
+	}
 	bdev->fd = -1;
 
 	/* ioctl( d->ioctl_fd, CDROM_LOCKDOOR, 0 ); */

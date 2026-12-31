@@ -84,32 +84,8 @@ static bdev_desc_t 		*s_all_disks;
 static int
 find_disk_type(int fd, char *name, bdev_desc_t *bdev)
 {
-	char buf[512];
-	/* Always open as a RAW disk to ensure that read/write/seek are valid */
-	raw_open(fd, bdev);	
-
-	/* If we can't read 512 bytes, give up */
-	if ( pread(fd, buf, 512, 0) != 512 ) 
-		return kDiskTypeUnknown;
-
-	/* Force handling driver disks as RAW disks */
-	if (!strncmp(name, "images/moldisk.dmg", 18) ||
-	    !strncmp(name, "images/moldiskX.dmg", 19)) 
-		return kDiskTypeRaw;
-	
-	/* Check for QCow Disks */
-	if ( QCOW_MAGIC == be32_to_cpu(((QCowHeader *)buf)->magic) ) {
-		qcow_open(fd, bdev);
-		return kDiskTypeQCow;
-	}
-
-	/* Check for dmg disks */
-	if (strlen(name) > 4 && !strncmp(name + strlen(name) - 4, ".dmg", 4)) {
-		dmg_open(fd, bdev);
-		return kDiskTypeDMG;		
-	}
-
-	/* Otherwise, guess it's a raw disk */
+	/* The private runtime accepts raw images only, with no backing chain. */
+	raw_open(fd, bdev);
 	return kDiskTypeRaw;
 }
 

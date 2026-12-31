@@ -603,9 +603,9 @@ module_transition( video_module_t *m, void *module_data  )
 	/* change active module */
 	vc->cur_vmode = vm;
 	vc->cur_module = m;
-	map();
 	if( was_mapped )
-		_remove_mmu_mapping( &oldmap );     /* it is safe to remove a mapping never inserted */
+		_remove_mmu_mapping( &oldmap );
+	map();
 
 	old_mod->vclose();
 	return 0;

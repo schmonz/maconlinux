@@ -32,6 +32,64 @@
 #include <pthread.h>
 
 #include "kvm.h"
+#include "mol_lock.h"
+
+static int pv_mapped;
+
+/* Run the standard PPC PV mapping hypercall before starting OpenBIOS.
+ * The timer thread interrupts the self-branch after sc. Restore the
+ * temporary RAM words and the full boot register set before continuing. */
+static int map_pv_page(void)
+{
+    struct kvm_regs boot, regs;
+    uint32_t *stub, saved[2];
+    int i, ret, mapped = 0;
+    if (ram.mbase || ram.size < 0x2000 ||
+        kvm_vcpu_ioctl(KVM_GET_REGS, &boot) < 0)
+        return 0;
+    stub = (uint32_t *)(ram.lvbase + 0x1000);
+    memcpy(saved, stub, sizeof saved);
+    stub[0] = 0x44000002; /* sc */
+    stub[1] = 0x48000000; /* b . */
+    __builtin___clear_cache((char *)stub, (char *)(stub+2));
+    regs = boot;
+    regs.pc = 0x1000;
+    regs.msr = 0;
+    regs.gpr[0] = KVM_SC_MAGIC_R0;
+    regs.gpr[3] = MOL_PV_PAGE;
+    regs.gpr[4] = MOL_PV_PAGE | MAGIC_PAGE_FLAG_NOT_MAPPED_NX;
+    regs.gpr[11] = KVM_HCALL_TOKEN(KVM_HC_PPC_MAP_MAGIC_PAGE);
+    if (!kvm_vcpu_ioctl(KVM_SET_REGS, &regs)) {
+        for (i = 0; i < 16; i++) {
+            ret = kvm_vcpu_ioctl(KVM_RUN, 0);
+            if ((ret != -EINTR && ret != -EAGAIN) ||
+                kvm_vcpu_ioctl(KVM_GET_REGS, &regs) < 0)
+                break;
+            if (regs.pc != 0x1000) {
+                mapped = regs.pc == 0x1004 && !regs.gpr[3];
+                break;
+            }
+        }
+    }
+    memcpy(stub, saved, sizeof saved);
+    __builtin___clear_cache((char *)stub, (char *)(stub+2));
+    if (kvm_vcpu_ioctl(KVM_SET_REGS, &boot) < 0) {
+        fprintf(stderr, "KVM: cannot restore boot registers\n");
+        exit(1);
+    }
+    return mapped;
+}
+
+static void resume_lock(void)
+{
+    struct kvm_regs regs;
+    if (pv_mapped && !kvm_vcpu_ioctl(KVM_GET_REGS, &regs) &&
+        mol_patch_lock(&regs, ram.lvbase, ram.size, pv_mapped)) {
+        fprintf(stderr, "KVM: using shared SPRG0 in guest lock at %lx\n",
+                (unsigned long)regs.pc & ~31UL);
+        pv_mapped = 0;
+    }
+}
 
 extern priv_rvec_entry_t gRVECtable[NUM_RVECS];
 
@@ -44,12 +102,13 @@ int mol_ioctl( int cmd, int p1, int p2, int p3 )
     case MOL_IOCTL_GET_DIRTY_FBLINES:
         return kvm_get_dirty_fb_lines( (short*)p1, p2);
         break;
-    case MOL_IOCTL_MMU_MAP:
-        if (p2)
-            return kvm_set_user_memory_region((struct mmu_mapping *)p1);
-        else
-            return kvm_del_user_memory_region((struct mmu_mapping *)p1);
-        break;
+    case MOL_IOCTL_MMU_MAP: {
+        struct mmu_mapping *m = (struct mmu_mapping *)p1;
+        int ret = p2 ? kvm_set_user_memory_region(m) : kvm_del_user_memory_region(m);
+        if (ret < 0 && (m->flags & MAPPING_FB))
+            fatal("KVM framebuffer %s failed: %s", p2 ? "map" : "unmap", strerror(-ret));
+        return ret;
+    }
     }
     return 0;
 }
@@ -208,6 +267,8 @@ void molcpu_mainloop( void )
         inited = 1;
         kvm_regs_mol2kvm();
         start_alarm();
+        pv_mapped = map_pv_page();
+        fprintf(stderr, "KVM: shared register page %s\n", pv_mapped ? "mapped" : "unavailable");
     }
 
     while (1) {
@@ -226,6 +287,7 @@ void molcpu_mainloop( void )
         mregs->in_virtual_mode = 0;
 
         if (r == -EINTR || r == -EAGAIN) {
+            resume_lock();
             osicall = gRVECtable[RVEC_TIMER].rvec;
             osicall(0);
             continue;

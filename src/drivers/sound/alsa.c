@@ -120,7 +120,12 @@ alsa_open( int format, int rate, int *fragsize, int ringmode )
 	snd_pcm_hw_params_set_format( alsa.pcm, params, alsaformat );
 	snd_pcm_hw_params_set_rate_near( alsa.pcm, params, (unsigned int *)&rate, 0 );
 	snd_pcm_hw_params_set_channels( alsa.pcm, params, (format & kSoundFormat_Stereo)? 2:1 );
-	snd_pcm_hw_params( alsa.pcm, params );
+	if( snd_pcm_hw_params( alsa.pcm, params ) < 0 ) {
+		snd_pcm_hw_params_free( params );
+		snd_pcm_close( alsa.pcm );
+		alsa.pcm = NULL;
+		return -1;
+	}
 
 	snd_pcm_hw_params_free( params );
 	snd_pcm_prepare( alsa.pcm );
@@ -135,6 +140,8 @@ alsa_open( int format, int rate, int *fragsize, int ringmode )
 static void
 alsa_close( void )
 {
+	if( !alsa.pcm )
+		return;
 	snd_pcm_drain( alsa.pcm );
 	snd_pcm_close( alsa.pcm );
 	alsa.pcm = NULL;
@@ -144,11 +151,24 @@ static void
 alsa_write( char *buf, int size ) 
 {
 	struct pollfd pfd;
+	int frames = size / alsa.bpf;
+	int off = 0;
 
-	snd_pcm_poll_descriptors( alsa.pcm, &pfd, 1 );
-	poll( &pfd, 1, -1 );
-
-	snd_pcm_writei( alsa.pcm, buf, size/alsa.bpf );
+	while( frames > 0 && alsa.pcm ) {
+		snd_pcm_sframes_t ret;
+		if( snd_pcm_poll_descriptors_count(alsa.pcm) == 1 ) {
+			snd_pcm_poll_descriptors( alsa.pcm, &pfd, 1 );
+			poll( &pfd, 1, 100 );
+		}
+		ret = snd_pcm_writei( alsa.pcm, buf + off, frames );
+		if( ret < 0 ) {
+			if( snd_pcm_recover( alsa.pcm, ret, 1 ) < 0 )
+				break;
+			continue;
+		}
+		off += ret * alsa.bpf;
+		frames -= ret;
+	}
 }
 
 static void

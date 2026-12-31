@@ -17,6 +17,7 @@
 #include "mol_config.h"
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <fcntl.h>
 #ifdef __linux__
 #include <linux/if.h>
 #endif
@@ -75,12 +76,49 @@ check_netdev( const char *ifname )
 }
 #endif /* __linux__ */
 
+/* The launcher passes one datagram socket connected to slirp4netns.
+ * Each datagram holds a complete Ethernet frame. */
+static int
+user_open( enet_iface_t *is )
+{
+	const unsigned char mac[6] = { 0x52, 0x54, 0x00, 0x4d, 0x4f, 0x4c };
+	const char *s = getenv("MOL_PACKET_FD");
+	struct sockaddr_storage addr;
+	socklen_t len = sizeof(addr);
+	int type, fd;
+	socklen_t size = sizeof(type);
+	char *end;
+	long n;
+
+	if (!s)
+		return 1;
+	n = strtol(s, &end, 10);
+	if (*end || n < 3 || n > 0x7fffffff)
+		return 1;
+	fd = n;
+	if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) ||
+	    type != SOCK_DGRAM || getpeername(fd, (struct sockaddr *)&addr, &len) ||
+	    addr.ss_family != AF_UNIX || fcntl(fd, F_SETFL, O_NONBLOCK) < 0)
+		return 1;
+	memcpy(is->c_macaddr, mac, sizeof(mac));
+	is->flags |= NO_DHCP; /* slirp supplies DHCP */
+	netif_open_common(is, fd);
+	return 0;
+}
+
+static packet_driver_t user_pd = {
+	.name = "user", .flagstr = "-slirp", .id = 8,
+	.open = user_open, .close = netif_close_common
+};
+DECLARE_PACKET_DRIVER(init_user, user_pd)
+
 static inline void
 initialize_drivers( void )
 {
 #ifdef __linux__
 	init_tun();
 	init_sheep();
+	init_user();
 #endif
 #ifdef __darwin__
 	init_tun();

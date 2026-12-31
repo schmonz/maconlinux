@@ -6,7 +6,6 @@ NETMODS			:= $(CONFIG_TUN)$(CONFIG_SHEEP)
 NETDRIVER		:= $(if $(LINUX),$(if $(NETMODS),$(BUILD_MODS)))
 
 SUBDIRS			= lib main drivers debugger cpu booter .
-SUBDIRS			+= molelf
 SUBDIRS-$(CONFIG_FBDEV)	+= vconfig
 SUBDIRS-$(BUILD_MODS)	+= kmod
 SUBDIRS-$(NETDRIVER)	+= netdriver
@@ -20,7 +19,7 @@ xlibs-$(CONFIG_XDGA)	+= -lXxf86dga
 
 mol-OBJS		= 
 mol-LDADD		= $(ODIR)/liballmol.a
-mol-LDFLAGS		= $(X_LIBS) $(FRAMEWORKS)
+mol-LDFLAGS		= $(X_LIBS) $(FRAMEWORKS) -Wl,-Map,mol.map
 mol-LIBS		= $(LIB_ALSA) $(LIB_PNG) $(SDL_LIBS) $(xlibs-y) -lpthread -lm -lz
 
 allmol-OBJS		= $(obj-y)

@@ -133,46 +133,69 @@ int kvm_vcpu_ioctl(int type, ...)
     return ret;
 }
 
-static int kvm_mem_slot = 0;
+static int kvm_mem_slot;
+static int fb_reserved = -1;
+static int fb_slot = -1;
+static unsigned int fb_len;
+static unsigned int *fb_bitmap;
+
+#define TARGET_PAGE_SIZE 4096
 
 int kvm_del_user_memory_region(struct mmu_mapping *m)
 {
-    printf("XXX KVM unmap %#08lx - %#08lx to %p flags %x\n", m->mbase,
-           m->mbase + m->size, m->lvbase, m->flags);
+    struct kvm_userspace_memory_region mem = {0};
+    int ret;
 
+    if (!(m->flags & MAPPING_FB) || fb_slot < 0)
+        return 0;
+    mem.slot = fb_slot;
+    ret = kvm_vm_ioctl(KVM_SET_USER_MEMORY_REGION, &mem);
+    if (ret < 0)
+        return ret;
+    free(fb_bitmap);
+    fb_bitmap = NULL;
+    fb_slot = -1;
+    fb_len = 0;
     return 0;
 }
 
-int fb_slot = -1;
-unsigned long fb_size = 0;
-static int fb_len;
-static unsigned int *fb_bitmap;
-
-#define TARGET_PAGE_SIZE	4096
-
 int kvm_set_user_memory_region(struct mmu_mapping *m)
 {
-    struct kvm_userspace_memory_region mem;
+    struct kvm_userspace_memory_region mem = {0};
+    unsigned int *bitmap = NULL;
+    unsigned int words = 0;
+    int ret;
 
-    mem.slot = kvm_mem_slot++;
+    mem.slot = kvm_mem_slot;
     mem.guest_phys_addr = m->mbase;
     mem.memory_size = m->size;
     mem.userspace_addr = (unsigned long)m->lvbase;
-    mem.flags = 0;
-
     if (m->flags & MAPPING_FB) {
-        mem.flags |= KVM_MEM_LOG_DIRTY_PAGES;
-        fb_slot = mem.slot;
-        fb_size = mem.memory_size;
-
-        fb_len = ((fb_size / TARGET_PAGE_SIZE) + 32 - 1) / 32;
-        fb_bitmap = malloc(fb_len);
+        if (fb_slot >= 0)
+            return -EBUSY;
+        if (!m->size || m->size % TARGET_PAGE_SIZE)
+            return -EINVAL;
+        if (fb_reserved >= 0)
+            mem.slot = fb_reserved;
+        mem.flags = KVM_MEM_LOG_DIRTY_PAGES;
+        words = (m->size / TARGET_PAGE_SIZE + 31) / 32;
+        bitmap = calloc(words, sizeof(*bitmap));
+        if (!bitmap)
+            return -ENOMEM;
     }
-
-    printf("KVM mapped %#08lx - %#08lx to %p flags %x\n", m->mbase,
-           m->mbase + m->size, m->lvbase, m->flags);
-
-    return kvm_vm_ioctl(KVM_SET_USER_MEMORY_REGION, &mem);
+    ret = kvm_vm_ioctl(KVM_SET_USER_MEMORY_REGION, &mem);
+    if (ret < 0) {
+        free(bitmap);
+        return ret;
+    }
+    if (mem.slot == (unsigned int)kvm_mem_slot)
+        ++kvm_mem_slot;
+    if (bitmap) {
+        fb_reserved = fb_slot = mem.slot;
+        fb_bitmap = bitmap;
+        fb_len = words;
+    }
+    return 0;
 }
 
 int kvm_untrigger_irq(void)
@@ -186,7 +209,7 @@ int kvm_untrigger_irq(void)
 
 int kvm_trigger_irq(void)
 {
-    unsigned irq = KVM_INTERRUPT_SET;
+    unsigned irq = KVM_INTERRUPT_SET_LEVEL;
 
     kvm_vcpu_ioctl(KVM_INTERRUPT, &irq);
 
@@ -206,24 +229,25 @@ int kvm_set_fb_size(int bytes_per_row, int height)
 
 int kvm_get_dirty_fb_lines(short *rettable, int table_size_in_bytes)
 {
-    struct kvm_dirty_log d;
+    struct kvm_dirty_log d = {0};
     unsigned int i, j;
     unsigned long page_number, addr, c;
     int known_start = 0;
 
     /* no fb mapped */
-    if (fb_slot == -1)
+    if (fb_slot == -1 || table_size_in_bytes < 2 * (int)sizeof(short) ||
+        fb_bytes_per_row <= 0 || fb_height <= 0)
         return 0;
 
     rettable[0] = 0; // starting y
     rettable[1] = fb_height - 1; // ending y
 
-    memset(fb_bitmap, 0, fb_len);
+    memset(fb_bitmap, 0, fb_len * sizeof(*fb_bitmap));
 
     d.dirty_bitmap = fb_bitmap;
     d.slot = fb_slot;
 
-    if (kvm_vm_ioctl(KVM_GET_DIRTY_LOG, &d) == -1) {
+    if (kvm_vm_ioctl(KVM_GET_DIRTY_LOG, &d) < 0) {
         /* failed -> expose all screen as updated */
         return 1;
     }
@@ -249,7 +273,7 @@ int kvm_get_dirty_fb_lines(short *rettable, int table_size_in_bytes)
     }
 
     /* not dirty */
-    if (rettable[0] == rettable[1])
+    if (!known_start || rettable[0] >= fb_height)
         return 0;
 
     /* cap on fb_height */

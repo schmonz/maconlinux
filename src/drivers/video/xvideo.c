@@ -80,6 +80,7 @@ static struct {
 	int		palette_changed;		/* Flag: Palette changed */
 
 	/* variables for window mode */
+	Atom		protocols, delete_window;
 	Window 		win;
 	GC 		the_gc;
 	int		is_mapped;
@@ -579,6 +580,29 @@ switch_mouse_buts( int but )
 	return (but == 1)? 0 : (but^1)-1;
 }
 
+/* The WM consumes Command-W and sends the same message as a click
+ * on the title bar close button. Close the front Mac document, never
+ * the VM. The X keyboard table maps Alt to the Mac Command key. */
+static void
+close_mac_window( void )
+{
+	XKeyEvent ev = {0};
+	KeyCode cmd = XKeysymToKeycode(x11.disp, XK_Alt_L);
+	KeyCode w = XKeysymToKeycode(x11.disp, XK_w);
+
+	if (!cmd || !w)
+		return;
+	ev.type = KeyPress;
+	ev.keycode = cmd;
+	x11_key_event(&ev);
+	ev.keycode = w;
+	x11_key_event(&ev);
+	ev.type = KeyRelease;
+	x11_key_event(&ev);
+	ev.keycode = cmd;
+	x11_key_event(&ev);
+}
+
 static void
 handle_events( XEvent *event )
 {
@@ -650,6 +674,14 @@ xvideo_vbl( void )
 
 	while( XCheckWindowEvent( x11.disp, vs.win, kEventMask, &event) )
 		handle_events( &event );
+
+	/* ClientMessage has no mask and is skipped by XCheckWindowEvent. */
+	while (XCheckTypedWindowEvent(x11.disp, vs.win, ClientMessage, &event)) {
+		if (event.xclient.message_type == vs.protocols &&
+		    event.xclient.format == 32 &&
+		    (Atom)event.xclient.data.l[0] == vs.delete_window)
+			close_mac_window();
+	}
 }
 
 /************************************************************************/
@@ -1050,6 +1082,9 @@ init_window( int width, int height )
 	size_hints->min_height = 100;
 	XSetWMProperties( x11.disp, vs.win, &winName, &iconName, NULL, 0,
 			  size_hints, wm_hints, class_hints );
+	vs.protocols = XInternAtom(x11.disp, "WM_PROTOCOLS", False);
+	vs.delete_window = XInternAtom(x11.disp, "WM_DELETE_WINDOW", False);
+	XSetWMProtocols(x11.disp, vs.win, &vs.delete_window, 1);
 	XFree( winName.value );
 	XFree( iconName.value );
 	XFree( wm_hints );
